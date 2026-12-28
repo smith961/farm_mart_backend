@@ -1,11 +1,11 @@
 import base64
 from datetime import datetime 
-from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy_serializer import SerializerMixin
+from werkzeug.security import check_password_hash, generate_password_hash
 
 
 
-from config import db, app, bcrypt
+from config import db, bcrypt
 
 
 
@@ -84,6 +84,7 @@ class Animal(db.Model):
     
 class User(db.Model, SerializerMixin):
     __tablename__ = 'users'
+    serialize_rules = ('-_password',)
 
     id = db.Column('id', db.Integer, primary_key=True, autoincrement= True)
     email = db.Column('email', db.String(250), nullable = False, unique = True)
@@ -92,20 +93,18 @@ class User(db.Model, SerializerMixin):
     updated_at = db.Column('updated_at', db.DateTime, nullable= False)
 
 
-    @hybrid_property
-    def _password(self):
-        raise AttributeError('Password hashes may not be viewed.')
-    
-    @_password.setter
-    def _password(self, password):
-        _password = bcrypt.generate_password_hash(
-            password.encode('utf-8'))
-        self._user_password = _password.decode('utf-8')
-    
+    def set_password(self, password):
+        self._password = generate_password_hash(password)
+
     def authenticate(self, password):
-        return bcrypt.check_password_hash(
-            self._password, password.encode('utf-8'))
-    
+        stored = self._password
+        if isinstance(stored, bytes):
+            stored = stored.decode('utf-8')
+        if not stored:
+            return False
+        if stored.startswith('$2'):
+            return bcrypt.check_password_hash(stored, password)
+        return check_password_hash(stored, password)
     def as_dict(self):
         return {
             'userId': self.id,
@@ -187,7 +186,3 @@ class Cart(db.Model):
             'quantity': self.quantity,
             'animalId': self.animal_id
         }
-    
-    with app.app_context():
-        db.create_all()
-    

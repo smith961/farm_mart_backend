@@ -1,9 +1,10 @@
-from flask import make_response, request,session
+from datetime import datetime, timezone
+
+from flask import make_response, request, send_from_directory, session
 from flask_jwt_extended import jwt_required, get_jwt_identity,create_access_token,create_refresh_token
 from flask_restful import Resource
-from flask_bcrypt import generate_password_hash, check_password_hash
 import sqlalchemy
-from config import app, api
+from config import app, api, db
 from models.animal import Animal,User, OrderDetail,OrderItem,Cart,User_Info
 from methods.animal_s import Animals, TypeOfAnimals, BreedOfAnimals, Users,Carts, UserInfos
 
@@ -11,22 +12,23 @@ from methods.animal_s import Animals, TypeOfAnimals, BreedOfAnimals, Users,Carts
 
 class Signup(Resource):
     def post(self):
-        email = request.get_json().get('email')
-        password = request.get_json().get('password')
-    
-        if not email or not password:
-         return make_response({"msg": "Invalid data"}, 400)
-        else:
-            user_s = Users()
-            user = User()
-            user.email = email
-            user._password = generate_password_hash(password)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return make_response({"msg": "Invalid data"}, 400)
+        email = data.get('email')
+        password = data.get('password')
+        if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
+            return make_response({"msg": "Invalid data"}, 400)
 
+        user_s = Users()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        user = User(email=email.strip().lower(), created_at=now, updated_at=now)
+        user.set_password(password)
         try:
-            existing_user = user_s.get_single_user(email)
             user_s.add_user(user)
             return  make_response({"msg": "Successfully added"}, 201)
-        except Exception as e:
+        except sqlalchemy.exc.IntegrityError:
+            db.session.rollback()
             return make_response({"msg": "Email already exists"}, 400)
 
 class AcessToken(Resource):
@@ -34,7 +36,7 @@ class AcessToken(Resource):
     def get(self):
         user_s = Users()
         identity = get_jwt_identity()
-        user = user_s.get_single_user(identity.get('user_email'))
+        user = user_s.get_single_user(identity.get('email') or identity.get('user_email'))
         if user:
             access_token = create_access_token(identity=identity)
             return make_response({"accessToken": access_token, "user": identity}, 201)
@@ -42,30 +44,22 @@ class AcessToken(Resource):
 
 class Login(Resource):
     def post(self):
-        email = request.get_json()['email']
-        password = request.get_json()['password']
-
-        if not email or not password:
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
             return make_response({"msg": "Invalid data"}, 400)
-    
-        else:
-            user_s = Users()
-
-        existing_user = user_s.get_single_user(email)
-        if not existing_user == None:
-            isPasswordTrue = check_password_hash(
-                existing_user._password, password)
-            if isPasswordTrue:
-                access_token = create_access_token(
-                    identity={"email": email, "userId": existing_user.id}
-                )
-                refresh_token = create_refresh_token(
-                    identity={"email": email, "userId": existing_user.id}
-                )
-
-                return make_response({"accessToken": access_token, "refreshToken": refresh_token, "user": {"email": existing_user.email,"user_id": existing_user.id}}, 201)
-            else:
-                 return make_response({"msg": "User doesn't exists"}, 400)
+        email = data.get('email')
+        password = data.get('password')
+        if not isinstance(email, str) or not email.strip() or not isinstance(password, str) or not password:
+            return make_response({"msg": "Invalid data"}, 400)
+        user = Users().get_single_user(email.strip().lower())
+        if not user or not user.authenticate(password):
+            return make_response({"msg": "The email or password is incorrect"}, 401)
+        identity = {"email": user.email, "userId": user.id}
+        return make_response({
+            "accessToken": create_access_token(identity=identity),
+            "refreshToken": create_refresh_token(identity=identity),
+            "user": {"email": user.email, "user_id": user.id},
+        }, 201)
 
 class Logout(Resource):
     def delete(self):
@@ -173,7 +167,14 @@ class User_Cart(Resource):
 
 class Home(Resource):
     def get(self):
-        return make_response({"msg": "Welcome to Farmmart"}, 200)
+        build = app.config["FRONTEND_BUILD_DIR"]
+        accepts = request.accept_mimetypes
+        if (build / "index.html").is_file() and accepts["text/html"] >= accepts["application/json"]:
+            response = send_from_directory(build, "index.html")
+        else:
+            response = make_response({"msg": "Welcome to Farmmart"}, 200)
+        response.vary.add("Accept")
+        return response
     
 class BreedsIndex(Resource):
     @jwt_required()

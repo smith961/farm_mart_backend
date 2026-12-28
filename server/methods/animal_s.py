@@ -1,4 +1,4 @@
-from sqlalchemy import desc
+from sqlalchemy import desc, func
 from datetime import datetime
 from config import db, bcrypt
 from models.animal import User_Info, User, Animal,TypeOfAnimal,BreedofAnimal,AnimalInventory,OrderDetail,OrderItem,Cart
@@ -83,16 +83,19 @@ class Users():
         db.session.commit()
     
     def get_single_user(self, user_email):
-        user_object = User.query.filter_by(email = user_email).first()
+        if not isinstance(user_email, str):
+            return None
+        user_object = User.query.filter(func.lower(User.email) == user_email.lower()).order_by(User.id).first()
         return user_object
     
     def update_password_with_user(self, user_id, user_new_password):
-        updation = User.query.filter_by(id = user_id).update({
-            User._password: bcrypt.generate_password_hash(user_new_password),
-            User.updated_at: datetime.datetime.utcnow()
-        })
+        user = db.session.get(User, user_id)
+        if user is None:
+            return False
+        user.set_password(user_new_password)
+        user.updated_at = datetime.utcnow()
         db.session.commit()
-        return False if updation == 0 else True
+        return True
 
 class Carts():
 
