@@ -1,4 +1,5 @@
 from flask import url_for
+from sqlalchemy import false
 
 from config import db
 
@@ -8,6 +9,12 @@ class Farm(db.Model):
 
     user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     name = db.Column(db.String(100), nullable=False)
+
+
+class SuperAdmin(db.Model):
+    __tablename__ = "marketplace_super_admins"
+
+    user_id = db.Column(db.Integer, db.ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
 
 
 class MarketplaceSession(db.Model):
@@ -34,6 +41,7 @@ class Listing(db.Model):
     name = db.Column(db.String(100), nullable=False)
     kind = db.Column(db.String(12), nullable=False, server_default="livestock")
     unit = db.Column(db.String(12), nullable=False, server_default="animal")
+    is_hidden = db.Column(db.Boolean, nullable=False, server_default=false())
     species = db.Column(db.String(60), nullable=False)
     location = db.Column(db.String(120), nullable=False)
     description = db.Column(db.Text, nullable=False)
@@ -59,6 +67,7 @@ class Listing(db.Model):
             "quantity": self.quantity,
             "contactEmail": self.contact_email,
             "contactPhone": self.contact_phone,
+            "farmId": self.farmer_id,
             "farmName": self.farm.name,
         }
         if self.photos:

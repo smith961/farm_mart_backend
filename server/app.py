@@ -4,20 +4,29 @@ from flask import request, send_from_directory
 from sqlalchemy import inspect, text
 
 from config import app, db
+from controllers.admin import admin, super_admin_command
 from controllers.marketplace import MAX_LISTING_REQUEST_BYTES, marketplace
 
 app.config["MAX_CONTENT_LENGTH"] = MAX_LISTING_REQUEST_BYTES
 app.register_blueprint(marketplace)
+app.register_blueprint(admin)
+app.cli.add_command(super_admin_command)
 
 
 @app.get("/store")
 @app.get("/dashboard")
+@app.get("/admin")
 @app.get("/login")
 @app.get("/signup")
 @app.get("/aboutus")
 @app.get("/contactus")
 def frontend():
     return send_from_directory(app.config["FRONTEND_BUILD_DIR"], "index.html")
+
+
+@app.get("/farms/<int(min=1,max=2147483647):farm_id>")
+def farm_frontend(farm_id):
+    return frontend()
 
 
 @app.get("/store/<int:listing_id>")
@@ -47,6 +56,10 @@ def init_db():
             if "unit" not in columns:
                 connection.execute(text(
                     "ALTER TABLE marketplace_listings ADD COLUMN unit VARCHAR(12) NOT NULL DEFAULT 'animal'"
+                ))
+            if "is_hidden" not in columns:
+                connection.execute(text(
+                    "ALTER TABLE marketplace_listings ADD COLUMN is_hidden BOOLEAN NOT NULL DEFAULT FALSE"
                 ))
     db.create_all()
 

@@ -284,9 +284,23 @@ INVALID_LISTING = ("Enter the listing details, a valid selling unit, a positive 
                    "a whole quantity, and a valid public email or phone number.")
 
 
+@marketplace.get("/farms/<int(min=1,max=2147483647):farm_id>")
+def public_farm_profile(farm_id):
+    farm = db.session.get(Farm, farm_id)
+    if farm is None:
+        return jsonify(error="This farm could not be found."), 404
+
+    listings = db.session.scalars(
+        select(Listing)
+        .where(Listing.farmer_id == farm.user_id, Listing.is_hidden.is_(False))
+        .order_by(Listing.id.desc())
+    )
+    return jsonify(**farmer_json(farm), listings=[listing.as_dict() for listing in listings])
+
+
 @marketplace.get("/listings")
 def browse_listings():
-    query = select(Listing).order_by(Listing.id.desc())
+    query = select(Listing).where(Listing.is_hidden.is_(False)).order_by(Listing.id.desc())
     limit = request.args.get("limit")
     if limit is not None:
         if not re.fullmatch(r"(?:[1-9]|[1-9][0-9]|100)", limit):
@@ -299,17 +313,22 @@ def browse_listings():
 @marketplace.get("/listings/<int:listing_id>")
 def listing_detail(listing_id):
     listing = db.session.get(Listing, listing_id)
-    if not listing:
+    if not listing or listing.is_hidden:
         return jsonify(error="This listing could not be found."), 404
     return jsonify(listing.as_dict())
 
 
 @marketplace.get("/listings/<int:listing_id>/photos/<int:photo_id>")
 def listing_photo(listing_id, photo_id):
-    photo = db.session.scalar(select(ListingPhoto).join(Listing).where(
-        ListingPhoto.id == photo_id, ListingPhoto.listing_id == listing_id,
-    ))
-    if not photo:
+    result = db.session.execute(
+        select(ListingPhoto, Listing.is_hidden, Listing.farmer_id).join(Listing).where(
+            ListingPhoto.id == photo_id, ListingPhoto.listing_id == listing_id,
+        )
+    ).one_or_none()
+    if result is None:
+        return jsonify(error="This photo could not be found."), 404
+    photo, hidden, farmer_id = result
+    if hidden and session_user_id() != farmer_id:
         return jsonify(error="This photo could not be found."), 404
     response = send_file(BytesIO(photo.data), mimetype="image/jpeg")
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -324,7 +343,10 @@ def own_listings():
     listings = db.session.scalars(
         select(Listing).where(Listing.farmer_id == farm.user_id).order_by(Listing.id.desc())
     )
-    return jsonify([listing.as_dict() for listing in listings])
+    return jsonify([
+        dict(listing.as_dict(), hidden=True) if listing.is_hidden else listing.as_dict()
+        for listing in listings
+    ])
 
 
 @marketplace.post("/listings")

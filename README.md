@@ -17,6 +17,7 @@ If this repository is inside the frontend folder and the React app has been buil
 | `POST /api/session` | Sign in with an existing account |
 | `DELETE /api/session` | Sign out |
 | `PUT /api/farmers/me` | Set up a farm profile for an existing user |
+| `GET /api/farms/<id>` | Read the public farm name and available listings |
 | `GET /api/listings` | Browse public listings with their chosen contact details. Accepts an optional `limit`. |
 | `GET /api/listings/<id>` | Read one public listing, including photo URLs |
 | `GET /api/listings/<id>/photos/<photo_id>` | Read a photo attached to a public listing |
@@ -30,3 +31,16 @@ The publish and edit endpoints accept JSON listing fields or multipart form fiel
 Listings have a `kind` of `livestock` or `produce`. Livestock uses the `animal` selling unit. Produce supports `kg`, `crate`, `bunch`, `bag`, `basket`, `dozen`, or `item`. Schema setup preserves pre-existing listings with the livestock category and per-animal pricing.
 
 Run the marketplace tests with `python -m unittest discover -s server -p test_marketplace.py`.
+
+## Super admin
+
+Run schema setup on the configured database before deploying the updated backend. It creates the super-admin membership table and keeps existing listings visible.
+
+```shell
+flask --app server/app.py init-db
+flask --app server/app.py super-admin admin@example.com
+```
+
+Use the email of an existing account and sign in at `/admin` on the frontend. Super admins can review accounts and farms and hide or restore listings. A hidden listing's owner can still edit it.
+
+To remove access, run `flask --app server/app.py super-admin --revoke admin@example.com`. In Render, run these commands with the service's `FARM_MART_DATABASE_URL` pointing to the intended database.

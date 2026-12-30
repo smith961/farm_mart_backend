@@ -64,7 +64,7 @@ class MarketplaceTest(unittest.TestCase):
             "kind": "livestock", "unit": "animal",
             "location": "Hill County", "description": "Three adult goats",
             "priceCents": 12550, "quantity": 3, "contactEmail": "sales+goats@example.com",
-            "contactPhone": "+15550101234", "farmName": "Hill Farm",
+            "contactPhone": "+15550101234", "farmId": owner_profile["id"], "farmName": "Hill Farm",
         })
         self.close_database()
         self.assertEqual(guest.get("/api/listings").get_json(), [published])
@@ -78,6 +78,35 @@ class MarketplaceTest(unittest.TestCase):
         self.assertEqual(guest.get("/api/listings").get_json(), [])
         self.assertEqual(owner.delete("/api/session").status_code, 204)
         self.assertEqual(owner.get("/api/session").get_json(), {"farmer": None, "signedIn": False})
+
+    def test_public_farm_profile_only_shows_its_visible_listings(self):
+        from models.marketplace import Listing
+
+        owner, other, guest = (self.app.test_client() for _ in range(3))
+        owner_profile = self.register(owner, "owner@example.com")
+        other_profile = self.register(other, "other@example.com")
+        path = f"/api/farms/{owner_profile['id']}"
+        self.assertEqual(guest.get(path).get_json(), {**owner_profile, "listings": []})
+        self.assertEqual(guest.get("/api/farms/999999").status_code, 404)
+        self.assertEqual(guest.get("/api/farms/99999999999999999999").status_code, 404)
+
+        details = {
+            "name": "Alpine goats", "species": "Goats", "location": "Hill County",
+            "description": "Goats for pickup.", "price": "125.50", "quantity": "3",
+            "contactEmail": "sales@example.com",
+        }
+        visible = owner.post("/api/listings", json=details).get_json()
+        hidden = owner.post("/api/listings", json={**details, "name": "Hidden goats"}).get_json()
+        other_listing = other.post("/api/listings", json={**details, "name": "Other goats"}).get_json()
+        with self.app.app_context():
+            self.db.session.get(Listing, hidden["id"]).is_hidden = True
+            self.db.session.commit()
+
+        self.assertEqual(guest.get(path).get_json(), {**owner_profile, "listings": [visible]})
+        other_path = f"/api/farms/{other_profile['id']}"
+        self.assertEqual(guest.get(other_path).get_json(), {**other_profile, "listings": [other_listing]})
+        self.assertEqual(owner.delete(f"/api/listings/{visible['id']}").status_code, 204)
+        self.assertEqual(guest.get(path).get_json(), {**owner_profile, "listings": []})
 
     def test_existing_backend_user_can_switch_to_the_farmer_dashboard(self):
         from config import bcrypt
@@ -205,6 +234,7 @@ class MarketplaceTest(unittest.TestCase):
             with self.db.engine.begin() as connection:
                 connection.execute(text("ALTER TABLE marketplace_listings DROP COLUMN kind"))
                 connection.execute(text("ALTER TABLE marketplace_listings DROP COLUMN unit"))
+                connection.execute(text("ALTER TABLE marketplace_listings DROP COLUMN is_hidden"))
             init_db()
             init_db()
         self.assertEqual(buyer.get(old_path).get_json(), old_listing)
@@ -225,3 +255,64 @@ class MarketplaceTest(unittest.TestCase):
         updated = seller.patch(produce_path, json={**changes, "price": "22.50"}).get_json()
         self.assertEqual((updated["kind"], updated["unit"], updated["priceCents"]), ("produce", "crate", 2250))
         self.assertEqual(buyer.get(produce_path).get_json(), updated)
+
+    def test_super_admin_access_and_listing_moderation(self):
+        owner, operator, guest = (self.app.test_client() for _ in range(3))
+        self.register(owner, "farmer@example.com")
+        self.register(operator, "admin@example.com")
+        details = {
+            "name": "Alpine goats", "species": "Goats", "location": "Hill County",
+            "description": "Goats ready for pickup.", "price": "120.00", "quantity": "4",
+            "contactEmail": "farm@example.com",
+        }
+        from PIL import Image
+
+        photo = BytesIO()
+        Image.new("RGB", (2, 2)).save(photo, format="PNG")
+        photo.seek(0)
+        published = owner.post("/api/listings", data={**details, "photos": (photo, "goats.png")})
+        self.assertEqual(published.status_code, 201)
+        listing = published.get_json()
+        public_path = f"/api/listings/{listing['id']}"
+        admin_path = f"/api/admin/listings/{listing['id']}"
+        dashboard = "/api/admin/dashboard"
+        photo_url = listing["photos"][0]["url"]
+
+        self.assertEqual(guest.get(dashboard).status_code, 401)
+        self.assertEqual(guest.patch(admin_path, json={"hidden": True}).status_code, 401)
+        self.assertEqual(operator.get(dashboard).status_code, 403)
+        self.assertEqual(owner.patch(admin_path, json={"hidden": True}).status_code, 403)
+        runner = self.app.test_cli_runner()
+        for email in ("ADMIN@EXAMPLE.COM", "admin@example.com"):
+            result = runner.invoke(args=["super-admin", email])
+            self.assertEqual(result.exit_code, 0, result.output)
+
+        response = operator.get(dashboard)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        self.assertEqual(response.get_json()["counts"], {"accounts": 2, "farms": 2, "published": 1, "hidden": 0})
+        accounts = operator.get(dashboard, query_string={"section": "accounts"}).get_json()["rows"]
+        self.assertEqual(accounts[0]["email"], "admin@example.com")
+        self.assertTrue(accounts[0]["superAdmin"])
+        self.assertFalse(accounts[1]["superAdmin"])
+        self.assertNotIn("_password", accounts[0])
+        self.assertEqual(operator.get(dashboard, query_string={"page": 2}).get_json()["rows"], [])
+        self.assertEqual(operator.get(dashboard, query_string={"page": 0}).status_code, 400)
+        self.assertEqual(operator.patch(admin_path, json={"hidden": "true"}).status_code, 400)
+
+        self.assertEqual(operator.patch(admin_path, json={"hidden": True}).status_code, 204)
+        self.assertEqual(guest.get("/api/listings?limit=1").get_json(), [])
+        self.assertEqual(guest.get(public_path).status_code, 404)
+        self.assertEqual(guest.get(photo_url).status_code, 404)
+        self.assertEqual(owner.get(photo_url).status_code, 200)
+        self.assertTrue(owner.get("/api/my-listings").get_json()[0]["hidden"])
+        self.assertEqual(owner.patch(public_path, json={**details, "hidden": False}).status_code, 200)
+        self.assertEqual(guest.get(public_path).status_code, 404)
+        self.assertEqual(operator.get(dashboard).get_json()["counts"]["hidden"], 1)
+        self.assertEqual(operator.patch(admin_path, json={"hidden": False}).status_code, 204)
+        self.assertEqual(guest.get(public_path).get_json(), listing)
+        self.assertEqual(guest.get(photo_url).status_code, 200)
+
+        result = runner.invoke(args=["super-admin", "--revoke", "admin@example.com"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(operator.get(dashboard).status_code, 403)
+        self.assertEqual(operator.patch(admin_path, json={"hidden": True}).status_code, 403)
